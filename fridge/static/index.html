@@ -98,14 +98,20 @@
         <label>From <input type="date" id="exp-from" required></label>
         <label>To <input type="date" id="exp-to" required></label>
       </div>
+      <label class="field">Format
+        <select id="exp-format">
+          <option value="pdf">PDF — readable list, easy to print</option>
+          <option value="txt">Text — easy to paste in a message</option>
+          <option value="csv">CSV — for Excel / LibreOffice</option>
+        </select>
+      </label>
       <fieldset>
         <legend>Events</legend>
         <div id="exp-events" class="check-list"></div>
       </fieldset>
-      <p class="hint">CSV file (opens in Excel / LibreOffice): one line per person, per day and per event.</p>
       <div class="dialog-actions">
         <button type="button" id="export-cancel">Cancel</button>
-        <button type="submit" class="primary">Download CSV</button>
+        <button type="submit" class="primary">Download</button>
       </div>
     </form>
   </dialog>

@@ -203,6 +203,7 @@ input:not([type=checkbox]), select {
 fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 12px; }
 .reminder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .reminder-row input[type=number] { width: 70px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; }
 .check-list { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .check-list label { flex-direction: row; align-items: center; }
 

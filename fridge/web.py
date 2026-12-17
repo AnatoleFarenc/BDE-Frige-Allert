@@ -7,7 +7,8 @@ import json
 import logging
 import secrets
 import time
-from datetime import date, time, timedelta
+from datetime import date, timedelta
+from datetime import time as dtime
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -15,6 +16,7 @@ import aiohttp
 from aiohttp import web
 
 from .bot import FridgeBot
+from .export import build_lines, to_pdf, to_text
 from .storage import MAX_DAYS_BEFORE, MAX_REMINDERS, Event, Reminder
 
 log = logging.getLogger(__name__)
@@ -230,7 +232,7 @@ async def _read_event_body(request: web.Request) -> dict:
         weekday = body.get("weekday")
         weekday = None if weekday in (None, "") else int(weekday)
         reminders = [
-            Reminder(int(r["days_before"]), time.fromisoformat(str(r["at"])).replace(second=0, microsecond=0))
+            Reminder(int(r["days_before"]), dtime.fromisoformat(str(r["at"])).replace(second=0, microsecond=0))
             for r in body["reminders"]
         ]
     except (ValueError, KeyError, TypeError):
@@ -314,7 +316,7 @@ async def api_set_duty(request: web.Request) -> web.Response:
 
 
 async def api_export(request: web.Request) -> web.Response:
-    """CSV of who is on duty between two dates, for all events or the selected ones."""
+    """Who is on duty between two dates (csv, txt or pdf), for all events or the selected ones."""
     bot = request.app[BOT_KEY]
     start = _parse_date(request.query.get("from"))
     end = _parse_date(request.query.get("to"))
@@ -328,20 +330,41 @@ async def api_export(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Invalid events")
     wanted = [i for i in wanted if i in events]
 
+    fmt = request.query.get("format", "csv")
+    if fmt not in ("csv", "txt", "pdf"):
+        raise web.HTTPBadRequest(text="Invalid format")
+    rows = bot.store.export_range(start, end, wanted)
+
+    def member_name(user_id: int) -> str:
+        member = bot.guild.get_member(user_id)
+        return member.display_name if member else "Former member"
+
+    filename = f"duties_{start.isoformat()}_{end.isoformat()}.{fmt}"
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if fmt != "csv":
+        schedule: dict[str, dict[str, list[str]]] = {}
+        for day, event_id, user_id in rows:
+            schedule.setdefault(day, {}).setdefault(events[event_id].name, []).append(member_name(user_id))
+        for per_event in schedule.values():
+            for names in per_event.values():
+                names.sort(key=str.lower)
+        lines = build_lines(start, end, schedule)
+        if fmt == "txt":
+            return web.Response(
+                text=to_text(lines), content_type="text/plain", charset="utf-8", headers=headers
+            )
+        return web.Response(body=to_pdf(lines), content_type="application/pdf", headers=headers)
+
     out = io.StringIO(newline="")
     writer = csv.writer(out)
     writer.writerow(["Date", "Event", "Discord name", "Discord ID"])
-    for day, event_id, user_id in bot.store.export_range(start, end, wanted):
-        member = bot.guild.get_member(user_id)
+    for day, event_id, user_id in rows:
         writer.writerow([
-            _csv_safe(day), _csv_safe(events[event_id].name),
-            _csv_safe(member.display_name if member else "Former member"), user_id,
+            _csv_safe(day), _csv_safe(events[event_id].name), _csv_safe(member_name(user_id)), user_id,
         ])
-    filename = f"duties_{start.isoformat()}_{end.isoformat()}.csv"
     return web.Response(
         body=("\ufeff" + out.getvalue()).encode(),  # BOM so Excel reads UTF-8 correctly
-        content_type="text/csv", charset="utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content_type="text/csv", charset="utf-8", headers=headers,
     )
 
 

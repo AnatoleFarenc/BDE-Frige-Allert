@@ -8,7 +8,7 @@ unions (BDE) but usable by any Discord community.
 - **Configurable reminders**: per event, add as many reminders as you want, each with a time and a number of
   days before (0 = the day itself, 1 = the day before, 2 = two days before…).
 - **Web calendar**: click a day, tick the server members on duty, save.
-- **Export**: the *⬇ Export* button downloads a CSV of who is on duty between two dates, for all or some events.
+- **Export**: the *⬇ Export* button downloads who is on duty between two dates, for all or some events, as PDF, plain text or CSV.
 - **Restricted access**: sign in with Discord; only members with a given role can get in (and manage events).
   The role is re-checked on every request, so removing it revokes access immediately.
 - **Same-day changes**: people added are pinged right away, people removed are told they're free.

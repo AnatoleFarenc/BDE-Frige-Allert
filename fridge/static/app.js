@@ -282,7 +282,7 @@ function downloadExport() {
   const ids = [...$("exp-events").querySelectorAll("input:checked")].map((b) => b.value);
   if (!ids.length) { alert("Select at least one event."); return; }
   if ($("exp-to").value < $("exp-from").value) { alert("The end date is before the start date."); return; }
-  const query = new URLSearchParams({ from: $("exp-from").value, to: $("exp-to").value, events: ids.join(",") });
+  const query = new URLSearchParams({ from: $("exp-from").value, to: $("exp-to").value, events: ids.join(","), format: $("exp-format").value });
   location.href = `/api/export?${query}`;  // same-origin GET with the session cookie: the browser downloads the file
   $("export-dialog").close();
 }
