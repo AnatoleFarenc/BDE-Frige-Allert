@@ -1,11 +1,13 @@
 import base64
+import csv
 import hashlib
 import hmac
+import io
 import json
 import logging
 import secrets
 import time
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -13,14 +15,15 @@ import aiohttp
 from aiohttp import web
 
 from .bot import FridgeBot
+from .storage import MAX_DAYS_BEFORE, MAX_REMINDERS, Event, Reminder
 
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 SESSION_COOKIE = "fridge_session"
-STATE_COOKIE = "fridge_oauth_state"
 SESSION_MAX_AGE = 30 * 24 * 3600
 DISCORD_API = "https://discord.com/api/v10"
+MAX_EXPORT_DAYS = 3660
 
 BOT_KEY = web.AppKey("bot", FridgeBot)
 
@@ -74,32 +77,42 @@ def _cookie_opts(bot: FridgeBot) -> dict:
 
 async def index(request: web.Request) -> web.StreamResponse:
     page = "index.html" if current_user(request) else "login.html"
-    return web.FileResponse(STATIC_DIR / page)
+    response = web.FileResponse(STATIC_DIR / page)
+    response.headers["Cache-Control"] = "no-store"  # never cache the login page in place of the app
+    return response
 
 
 async def login(request: web.Request) -> web.StreamResponse:
     bot = request.app[BOT_KEY]
-    state = secrets.token_urlsafe(24)
+    # The state is signed instead of stored in a cookie: on mobile the Discord app often opens the
+    # callback in a different browser than the one that started the login, so a cookie would be lost.
+    nonce = f"{secrets.token_urlsafe(16)}.{int(time.time())}"
+    state = f"{nonce}.{_sign(bot.config.session_secret, nonce.encode())}"
     query = urlencode({
         "client_id": bot.config.client_id,
         "redirect_uri": bot.config.redirect_uri,
         "response_type": "code",
         "scope": "identify",
         "state": state,
-        "prompt": "none",
     })
-    response = redirect(f"https://discord.com/oauth2/authorize?{query}")
-    response.set_cookie(STATE_COOKIE, state, max_age=600, **_cookie_opts(bot))
-    return response
+    return redirect(f"https://discord.com/oauth2/authorize?{query}")
+
+
+def _valid_state(secret: bytes, state: str | None) -> bool:
+    try:
+        nonce, signature = (state or "").rsplit(".", 1)
+        issued = int(nonce.rsplit(".", 1)[1])
+    except (ValueError, IndexError):
+        return False
+    return hmac.compare_digest(signature, _sign(secret, nonce.encode())) and 0 <= time.time() - issued < 900
 
 
 async def callback(request: web.Request) -> web.StreamResponse:
     bot = request.app[BOT_KEY]
     code = request.query.get("code")
     state = request.query.get("state")
-    expected = request.cookies.get(STATE_COOKIE)
-    if not code or not state or not expected or not hmac.compare_digest(state, expected):
-        return web.Response(status=400, text="Invalid login, please try again from the home page.")
+    if not code or not _valid_state(bot.config.session_secret, state):
+        return web.Response(status=400, text="Invalid or expired login, please try again from the home page.")
 
     async with aiohttp.ClientSession() as http:
         token_resp = await http.post(f"{DISCORD_API}/oauth2/token", data={
@@ -127,16 +140,19 @@ async def callback(request: web.Request) -> web.StreamResponse:
             else "not a member of the server (or members not cached)" if member is None
             else f"missing role ALLOWED_ROLE_ID, has roles {[(r.name, r.id) for r in member.roles]}",
         )
-        response = web.FileResponse(STATIC_DIR / "forbidden.html", status=403)
-        response.del_cookie(STATE_COOKIE)
-        return response
+        return web.FileResponse(STATIC_DIR / "forbidden.html", status=403)
 
-    response = redirect("/")
+    # Answer with a 200 page that redirects, rather than a 302: some mobile in-app browsers drop
+    # the cookie set on a redirect response, which sent users back to the login page in a loop.
+    response = web.Response(
+        text='<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/">'
+             '<script>location.replace("/")</script><a href="/">Continue</a>',
+        content_type="text/html", headers={"Cache-Control": "no-store"},
+    )
     response.set_cookie(
         SESSION_COOKIE, make_session(bot.config.session_secret, user_id),
         max_age=SESSION_MAX_AGE, **_cookie_opts(bot),
     )
-    response.del_cookie(STATE_COOKIE)
     return response
 
 
@@ -190,12 +206,80 @@ def _parse_date(value: str | None) -> date:
         raise web.HTTPBadRequest(text="Invalid date (expected format: YYYY-MM-DD)")
 
 
+def _get_event(request: web.Request, raw_id: str) -> Event:
+    try:
+        event = request.app[BOT_KEY].store.get_event(int(raw_id))
+    except ValueError:
+        event = None
+    if event is None:
+        raise web.HTTPNotFound(text="Unknown event")
+    return event
+
+
+async def api_list_events(request: web.Request) -> web.Response:
+    return web.json_response([e.to_json() for e in request.app[BOT_KEY].store.list_events()])
+
+
+async def _read_event_body(request: web.Request) -> dict:
+    """Validate the JSON body of an event create/update request."""
+    try:
+        body = await request.json()
+        name = str(body["name"]).strip()
+        emoji = str(body.get("emoji") or "📅").strip()
+        message = str(body.get("message") or "").strip()
+        weekday = body.get("weekday")
+        weekday = None if weekday in (None, "") else int(weekday)
+        reminders = [
+            Reminder(int(r["days_before"]), time.fromisoformat(str(r["at"])).replace(second=0, microsecond=0))
+            for r in body["reminders"]
+        ]
+    except (ValueError, KeyError, TypeError):
+        raise web.HTTPBadRequest(text="Invalid request body")
+    if not 1 <= len(name) <= 50:
+        raise web.HTTPBadRequest(text="The name must be 1 to 50 characters")
+    if len(emoji) > 8 or len(message) > 200:
+        raise web.HTTPBadRequest(text="Emoji or message too long")
+    if weekday is not None and not 0 <= weekday <= 6:
+        raise web.HTTPBadRequest(text="Invalid weekday")
+    if len(reminders) > MAX_REMINDERS:
+        raise web.HTTPBadRequest(text=f"At most {MAX_REMINDERS} reminders per event")
+    if any(not 0 <= r.days_before <= MAX_DAYS_BEFORE for r in reminders):
+        raise web.HTTPBadRequest(text=f"Reminders can be sent 0 to {MAX_DAYS_BEFORE} days before")
+    return {"name": name, "emoji": emoji, "message": message, "weekday": weekday, "reminders": reminders}
+
+
+async def api_create_event(request: web.Request) -> web.Response:
+    store = request.app[BOT_KEY].store
+    event_id = store.save_event(None, **await _read_event_body(request))
+    log.info("Event %s created by %s", event_id, request["user_id"])
+    return web.json_response(store.get_event(event_id).to_json(), status=201)
+
+
+async def api_update_event(request: web.Request) -> web.Response:
+    store = request.app[BOT_KEY].store
+    event = _get_event(request, request.match_info["event"])
+    store.save_event(event.id, **await _read_event_body(request))
+    log.info("Event %s updated by %s", event.id, request["user_id"])
+    return web.json_response(store.get_event(event.id).to_json())
+
+
+async def api_delete_event(request: web.Request) -> web.Response:
+    store = request.app[BOT_KEY].store
+    event = _get_event(request, request.match_info["event"])
+    if len(store.list_events()) <= 1:
+        raise web.HTTPBadRequest(text="You can't delete the last event")
+    store.delete_event(event.id)
+    log.info("Event %s (%s) deleted by %s", event.id, event.name, request["user_id"])
+    return web.json_response({"deleted": event.id})
+
+
 async def api_get_duties(request: web.Request) -> web.Response:
+    event = _get_event(request, request.query.get("event", ""))
     start = _parse_date(request.query.get("from"))
     end = _parse_date(request.query.get("to"))
     if end < start or end - start > timedelta(days=62):
         raise web.HTTPBadRequest(text="Invalid range")
-    duties = request.app[BOT_KEY].store.get_range(start, end)
+    duties = request.app[BOT_KEY].store.get_range(event.id, start, end)
     return web.json_response(
         {day: [str(uid) for uid in uids] for day, uids in duties.items()}
     )
@@ -203,6 +287,7 @@ async def api_get_duties(request: web.Request) -> web.Response:
 
 async def api_set_duty(request: web.Request) -> web.Response:
     bot = request.app[BOT_KEY]
+    event = _get_event(request, request.match_info["event"])
     day = _parse_date(request.match_info["day"])
     try:
         body = await request.json()
@@ -215,17 +300,54 @@ async def api_set_duty(request: web.Request) -> web.Response:
     if unknown:
         raise web.HTTPBadRequest(text="Some users are not members of the server")
 
-    previous = bot.store.get(day)
-    bot.store.set(day, user_ids)
-    log.info("Duty for %s changed by %s: %s", day, request["user_id"], sorted(user_ids))
+    previous = bot.store.get(event.id, day)
+    bot.store.set(event.id, day, user_ids)
+    log.info("Duty %s for %s changed by %s: %s", event.name, day, request["user_id"], sorted(user_ids))
 
     notified = True
     if day == bot.today():
-        notified = await bot.notify_same_day_change(user_ids - previous, previous - user_ids)
+        notified = await bot.notify_same_day_change(event, user_ids - previous, previous - user_ids)
 
     return web.json_response(
         {"day": day.isoformat(), "user_ids": [str(u) for u in user_ids], "notified": notified}
     )
+
+
+async def api_export(request: web.Request) -> web.Response:
+    """CSV of who is on duty between two dates, for all events or the selected ones."""
+    bot = request.app[BOT_KEY]
+    start = _parse_date(request.query.get("from"))
+    end = _parse_date(request.query.get("to"))
+    if end < start or end - start > timedelta(days=MAX_EXPORT_DAYS):
+        raise web.HTTPBadRequest(text="Invalid range")
+    events = {e.id: e for e in bot.store.list_events()}
+    raw = request.query.get("events", "")
+    try:
+        wanted = [int(x) for x in raw.split(",") if x] if raw else list(events)
+    except ValueError:
+        raise web.HTTPBadRequest(text="Invalid events")
+    wanted = [i for i in wanted if i in events]
+
+    out = io.StringIO(newline="")
+    writer = csv.writer(out)
+    writer.writerow(["Date", "Event", "Discord name", "Discord ID"])
+    for day, event_id, user_id in bot.store.export_range(start, end, wanted):
+        member = bot.guild.get_member(user_id)
+        writer.writerow([
+            _csv_safe(day), _csv_safe(events[event_id].name),
+            _csv_safe(member.display_name if member else "Former member"), user_id,
+        ])
+    filename = f"duties_{start.isoformat()}_{end.isoformat()}.csv"
+    return web.Response(
+        body=("\ufeff" + out.getvalue()).encode(),  # BOM so Excel reads UTF-8 correctly
+        content_type="text/csv", charset="utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _csv_safe(value: str) -> str:
+    """Prevent spreadsheet formula injection from user-controlled names."""
+    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
 
 
 # --- Server ------------------------------------------------------------------
@@ -240,8 +362,13 @@ async def start_web(bot: FridgeBot) -> None:
         web.get("/logout", logout),
         web.get("/api/me", api_me),
         web.get("/api/members", api_members),
+        web.get("/api/events", api_list_events),
+        web.post("/api/events", api_create_event),
+        web.put("/api/events/{event}", api_update_event),
+        web.delete("/api/events/{event}", api_delete_event),
         web.get("/api/duties", api_get_duties),
-        web.put("/api/duties/{day}", api_set_duty),
+        web.put("/api/duties/{event}/{day}", api_set_duty),
+        web.get("/api/export", api_export),
         web.static("/static", STATIC_DIR),
     ])
     runner = web.AppRunner(app)

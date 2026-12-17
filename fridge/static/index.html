@@ -3,16 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Fridge Duty</title>
+  <title>Duty Calendar</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header>
-    <h1>🧊 Fridge Duty</h1>
+    <h1>📅 Duty Calendar</h1>
     <div class="me" id="me"></div>
   </header>
 
   <main>
+    <div class="toolbar">
+      <div class="tabs" id="tabs" role="tablist"></div>
+      <div class="toolbar-actions">
+        <button type="button" id="open-events">⚙ Events</button>
+        <button type="button" id="open-export">⬇ Export</button>
+      </div>
+    </div>
     <div class="month-nav">
       <button id="prev" aria-label="Previous month">←</button>
       <h2 id="month-title"></h2>
@@ -41,6 +48,64 @@
           <button type="button" id="cancel">Cancel</button>
           <button type="submit" class="primary" id="save">Save</button>
         </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="events-dialog" class="wide">
+    <div class="dialog-body">
+      <div id="events-list-view">
+        <h3>Events</h3>
+        <ul class="event-list" id="event-list"></ul>
+        <div class="dialog-actions">
+          <button type="button" class="primary" id="new-event">+ New event</button>
+          <button type="button" id="events-close">Close</button>
+        </div>
+      </div>
+
+      <form id="event-form" hidden>
+        <h3 id="event-form-title"></h3>
+        <div class="form-grid">
+          <label>Name <input id="ev-name" maxlength="50" required></label>
+          <label>Emoji <input id="ev-emoji" maxlength="8" placeholder="📅"></label>
+          <label class="span2">Reminder text <small>(optional, shown after the names; default: "you're on duty for &lt;name&gt;")</small>
+            <input id="ev-message" maxlength="200" placeholder="you're on duty for…"></label>
+          <label class="span2">Usual day <small>(only highlighted in the calendar)</small>
+            <select id="ev-weekday"></select></label>
+        </div>
+        <fieldset>
+          <legend>Reminders</legend>
+          <p class="hint">Each line is one message sent to the people on duty. “0 days before” means the day itself.
+            No lines = no reminders.</p>
+          <div id="reminder-rows"></div>
+          <button type="button" id="add-reminder">+ Add a reminder</button>
+        </fieldset>
+        <div class="dialog-actions">
+          <button type="button" class="danger" id="delete-event">Delete event</button>
+          <div class="right">
+            <button type="button" id="event-cancel">Back</button>
+            <button type="submit" class="primary" id="event-save">Save</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="export-dialog">
+    <form class="dialog-body" id="export-form" method="dialog">
+      <h3>Export duties</h3>
+      <div class="form-grid">
+        <label>From <input type="date" id="exp-from" required></label>
+        <label>To <input type="date" id="exp-to" required></label>
+      </div>
+      <fieldset>
+        <legend>Events</legend>
+        <div id="exp-events" class="check-list"></div>
+      </fieldset>
+      <p class="hint">CSV file (opens in Excel / LibreOffice): one line per person, per day and per event.</p>
+      <div class="dialog-actions">
+        <button type="button" id="export-cancel">Cancel</button>
+        <button type="submit" class="primary">Download CSV</button>
       </div>
     </form>
   </dialog>

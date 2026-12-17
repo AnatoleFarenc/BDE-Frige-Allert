@@ -3,10 +3,14 @@
 A Discord bot with a web calendar to organize who cleans the shared fridge — built for student
 unions (BDE) but usable by any Discord community.
 
+- **Several events**: the *⚙ Events* panel creates, edits and deletes recurring duties (fridge, bins, opening
+  the club room…), each with its own calendar tab, emoji and optional reminder text.
+- **Configurable reminders**: per event, add as many reminders as you want, each with a time and a number of
+  days before (0 = the day itself, 1 = the day before, 2 = two days before…).
 - **Web calendar**: click a day, tick the server members on duty, save.
-- **Restricted access**: sign in with Discord; only members with a given role can get in.
+- **Export**: the *⬇ Export* button downloads a CSV of who is on duty between two dates, for all or some events.
+- **Restricted access**: sign in with Discord; only members with a given role can get in (and manage events).
   The role is re-checked on every request, so removing it revokes access immediately.
-- **Reminders**: on the day, the bot pings the people on duty 3 times (9:00, 12:00, 16:00 by default).
 - **Same-day changes**: people added are pinged right away, people removed are told they're free.
 
 A single Python process runs both the bot and the website; data is stored in `data/fridge.db` (SQLite).
@@ -102,7 +106,7 @@ For local testing, set `BASE_URL=http://localhost:8080` in `.env` and open <http
 |-------------------|---------------------|-----------------------------------------|
 | `DOMAIN`          | —                   | Domain for the bundled Caddy (option A) |
 | `BASE_URL`        | —                   | Public URL of the website               |
-| `REMINDER_TIMES`  | `09:00,12:00,16:00` | Reminder times                          |
+| `REMINDER_TIMES`  | `09:00,12:00,16:00` | Reminder times of the first event, created on first start only (then edit them in the *Events* panel) |
 | `TIMEZONE`        | `UTC`               | Timezone for reminders                  |
 | `WEB_PORT`        | `8080`              | Internal web port                       |
 | `DB_PATH`         | `data/fridge.db`    | SQLite file                             |
@@ -119,7 +123,8 @@ For local testing, set `BASE_URL=http://localhost:8080` in `.env` and open <http
 
 ## Backup
 
-The whole schedule lives in `data/fridge.db`: just copy that file.
+The whole schedule lives in `data/fridge.db`: just copy that file. Databases from the previous
+version are migrated automatically: existing duties become the "Fridge" event.
 
 ## License
 

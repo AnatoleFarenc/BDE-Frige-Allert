@@ -179,6 +179,33 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
   border-radius: 8px;
 }
 
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-bottom: 12px; }
+.tabs, .toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+dialog.wide { width: min(620px, calc(100vw - 32px)); }
+.event-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.event-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
+}
+.event-list small { display: block; color: var(--muted); }
+.form-grid { display: grid; grid-template-columns: 1fr 90px; gap: 10px; margin: 10px 0; }
+.form-grid label, fieldset label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; }
+.form-grid .span2 { grid-column: 1 / -1; }
+#export-form .form-grid { grid-template-columns: 1fr 1fr; }
+small, .hint { color: var(--muted); font-weight: normal; }
+.hint { font-size: .8rem; margin: 0 0 8px; }
+input:not([type=checkbox]), select {
+  font: inherit; padding: 7px 9px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+}
+fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 12px; }
+.reminder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.reminder-row input[type=number] { width: 70px; }
+.check-list { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.check-list label { flex-direction: row; align-items: center; }
+
 @media (max-width: 640px) {
   .day { min-height: 64px; padding: 4px; }
   .chip span { display: none; }

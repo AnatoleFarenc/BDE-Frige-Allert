@@ -1,13 +1,16 @@
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import discord
 from discord.ext import commands, tasks
 
 from .config import Config
-from .storage import DutyStore
+from .storage import Event, Store
 
 log = logging.getLogger(__name__)
+
+# A reminder is still sent if the bot was down at the exact time, but not later than this.
+REMINDER_GRACE = timedelta(minutes=10)
 
 
 def mentions(user_ids) -> str:
@@ -15,13 +18,18 @@ def mentions(user_ids) -> str:
 
 
 class FridgeBot(commands.Bot):
-    def __init__(self, config: Config, store: DutyStore):
+    def __init__(self, config: Config, store: Store):
         intents = discord.Intents.default()
         intents.members = True  # needed to list server members and check roles
-        super().__init__(command_prefix=commands.when_mentioned, intents=intents)
+        super().__init__(
+            command_prefix=commands.when_mentioned, intents=intents,
+            # Only ever ping the listed users, never @everyone or roles.
+            allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False),
+        )
         self.config = config
         self.store = store
-        self.reminder = tasks.loop(time=config.reminder_times)(self._send_reminder)
+        self.reminder = tasks.loop(minutes=1)(self._check_reminders)
+        self.reminder.before_loop(self.wait_until_ready)
 
     async def setup_hook(self) -> None:
         # Imported here to avoid a circular import (web needs the bot instance).
@@ -68,27 +76,49 @@ class FridgeBot(commands.Bot):
             )
             return False
 
-    async def _send_reminder(self) -> None:
-        user_ids = self.store.get(self.today())
-        if not user_ids:
-            return
-        now = datetime.now(self.config.tz).time()
-        times = self.config.reminder_times
-        index = sum(1 for t in times if t.replace(tzinfo=None) <= now) or 1
-        await self._post(
-            f"🧊 **Fridge reminder ({index}/{len(times)})** — {mentions(user_ids)} "
-            "you're on fridge cleaning duty today!"
-        )
+    @staticmethod
+    def _when(days_before: int, target: date) -> str:
+        if days_before == 0:
+            return "**today**"
+        if days_before == 1:
+            return f"**tomorrow** ({target:%A %d %B})"
+        return f"in **{days_before} days** ({target:%A %d %B})"
 
-    async def notify_same_day_change(self, added: set[int], removed: set[int]) -> bool:
+    @staticmethod
+    def _text(event: Event) -> str:
+        return event.message or f"you're on duty for {event.name}"
+
+    async def _check_reminders(self) -> None:
+        """Runs every minute: send each reminder whose time has just passed (once)."""
+        now = datetime.now(self.config.tz)
+        today = now.date()
+        for event in self.store.list_events():
+            for reminder in event.reminders:
+                due = datetime.combine(today, reminder.at, tzinfo=self.config.tz)
+                if not timedelta(0) <= now - due < REMINDER_GRACE:
+                    continue
+                target = today + timedelta(days=reminder.days_before)
+                user_ids = self.store.get(event.id, target)
+                if not user_ids or not self.store.claim_reminder(
+                    event.id, target, reminder.days_before, reminder.at
+                ):
+                    continue
+                await self._post(
+                    f"{event.emoji} **{event.name} reminder** — {mentions(user_ids)} "
+                    f"{self._text(event)} {self._when(reminder.days_before, target)}!"
+                )
+        self.store.prune_sent(today - timedelta(days=1))
+
+    async def notify_same_day_change(self, event: Event, added: set[int], removed: set[int]) -> bool:
         ok = True
         if added:
             ok &= await self._post(
-                f"🧊 **Schedule update** — {mentions(added)} "
-                "you're on fridge cleaning duty **today**!"
+                f"{event.emoji} **{event.name} — schedule update** — {mentions(added)} "
+                f"{self._text(event)} **today**!"
             )
         if removed:
             ok &= await self._post(
-                f"✅ {mentions(removed)} you're no longer on fridge duty today, you're off the hook!"
+                f"✅ {mentions(removed)} you're no longer on duty for {event.name} today, "
+                "you're off the hook!"
             )
         return ok
